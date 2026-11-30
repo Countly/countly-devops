@@ -59,8 +59,10 @@ legacy)
   systemctl daemon-reload
   COUNTLY_DEPLOY_DIR=$LEG "$LEG/scripts/check-data-mounts.sh" | tail -4 || { echo "STOP: guard dry run failed; fix before any Docker restart"; exit 1; }
 
-  echo "== recreate the legacy stack from $LEG (make up TIER=$TIER${OBS:+ OBS=1})"
-  ( cd "$LEG" && make up TIER="$TIER" ${OBS:+OBS=1} )
+  # The legacy Makefile passes no project name, so Compose would take it from the folder
+  # name ("legacy") and clash with the running "countly" containers (ituran, 2026-11-30).
+  echo "== recreate the legacy stack from $LEG as project countly (make up TIER=$TIER${OBS:+ OBS=1})"
+  ( cd "$LEG" && COMPOSE_PROJECT_NAME=countly make up TIER="$TIER" ${OBS:+OBS=1} )
   echo "== bind mounts under /opt (all must be under $LEG)"
   docker ps -q | xargs docker inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}{{"\n"}}{{end}}{{end}}' \
     | grep '^/opt' | sed -E 's#^(/opt/countly/[^/]+).*#\1#' | sort | uniq -c

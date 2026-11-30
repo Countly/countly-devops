@@ -67,7 +67,7 @@ in step 3 (one to two minutes each).
 9. **Switch.**
    ```bash
    curl -fsS -X PUT localhost:8083/connectors/clickhouse-sink/pause
-   cd /opt/countly/legacy && sudo make down TIER=<TIER> OBS=1
+   cd /opt/countly/legacy && sudo COMPOSE_PROJECT_NAME=countly make down TIER=<TIER> OBS=1
    docker ps -a --filter label=com.docker.compose.project=countly   # must print nothing
    ```
    Komodo > Stacks > `<name>` > Deploy.
@@ -76,6 +76,10 @@ in step 3 (one to two minutes each).
     (post-install rewrites it). AD/OIDC logins work.
 
 ## Known traps
+
+- **Every `make` in `/opt/countly/legacy` needs `COMPOSE_PROJECT_NAME=countly`.** The legacy
+  Makefile passes no project name, so Compose takes the folder name (`legacy`): `make up` then
+  clashes with the running containers and `make down` stops nothing.
 
 - **Never recreate a legacy stack with bare `docker compose`.** The Makefile passes
   `--env-file tiers/<TIER>.env` (memory limits, Node heaps); without it every container gets
