@@ -23,6 +23,7 @@ itself in `Countly/komodo`.
 | `kernel-lts.sh` | on the host, first | Ubuntu HWE GCP kernel (6.17/7.x) -> LTS 6.8, clean reboot |
 | `stage-legacy-host.sh legacy <TIER>` | on the host | legacy tree -> `/opt/countly/legacy`, guard drop-in, `make up` from there |
 | `stage-legacy-host.sh periphery` | on the host, after the Periphery installer | binary/config/keys -> `/opt/countly/komodo`, clears the onboarding key |
+| `verify-move.sh <stack>` | on the host, after the first Deploy | read-only check of the end state: PASS/WARN/FAIL per item, exit code = number of FAILs |
 | `move-split-to-single.sh <stack>` | one-off, done 2026-11-04 | hosts already on Komodo with `/opt/countly-2601` + `/opt/komodo` -> single `/opt/countly` |
 
 ## Order
@@ -71,9 +72,10 @@ in step 3 (one to two minutes each).
    docker ps -a --filter label=com.docker.compose.project=countly   # must print nothing
    ```
    Komodo > Stacks > `<name>` > Deploy.
-10. **Verify.** All containers healthy, `/o/ping` 200 on the box and the public name, sink RUNNING,
+10. **Verify.** `sudo bash verify-move.sh <name>` must end with `0 FAIL`; then check the snapshots with the gcloud command it prints. It covers: all containers healthy, `/o/ping` 200 on the box, sink RUNNING,
     every bind mount under `/opt/countly`, the docker guard drop-in points at the stack folder
-    (post-install rewrites it). AD/OIDC logins work.
+    (post-install rewrites it), the report browser, app and ClickHouse versions. By hand: the public
+    name answers and AD/OIDC logins work.
 
 ## Known traps
 
