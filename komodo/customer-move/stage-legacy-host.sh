@@ -17,14 +17,22 @@
 #       alloy. <TIER> is the tier the legacy stack runs; the Makefile passes tiers/<TIER>.env,
 #       which carries the memory limits and Node heaps (a bare `docker compose` does not, and
 #       every container falls back to compose defaults: the jobserver OOM-loops at 1.5 GiB).
+#       The legacy Makefile sets no project name, so Compose would name the project after the
+#       folder ("legacy") and clash with the running "countly" containers: the script keeps the
+#       running project name. Any later `make` in $LEG needs the same, e.g.
+#         cd /opt/countly/legacy && sudo COMPOSE_PROJECT_NAME=countly make down TIER=<TIER> OBS=1
+#       It also sets the MongoDB replica set member to mongodb:27017 when it is anything else
+#       (some hosts carry an old container ID there, which the Komodo stack cannot resolve).
 #
-#   (install Periphery: setup-periphery.py --root-directory=/opt/countly/komodo, privileged
-#    onboarding key; see README.md)
+#   (install Periphery: setup-periphery.py --root-directory=/opt/countly/komodo, WITHOUT
+#    --onboarding-key; see README.md)
 #
 #   sudo bash stage-legacy-host.sh periphery
-#       Moves the binary and config the installer put in /usr/local/bin and /etc/komodo into
-#       /opt/countly/komodo; the systemd unit stays a regular file in /etc/systemd/system and
-#       its ExecStart points there. Clears the onboarding key from the config once connected.
+#       Asks for the privileged onboarding key (paste it, nothing is shown) and writes it into
+#       the config itself: a key on a sudo command line or in a sed lands in the sudo log in
+#       plain text. Then moves the binary and config the installer put in /usr/local/bin and
+#       /etc/komodo into /opt/countly/komodo; the systemd unit stays a regular file in
+#       /etc/systemd/system and its ExecStart points there. Clears the key once connected.
 #
 # Then: Komodo sync + Pull, and from /opt/countly/komodo/stacks/<name>/compose:
 #   COUNTLY_CUSTOMER_DIR=/opt/countly bash scripts/migrate-legacy.sh /opt/countly/legacy --tier <T>
@@ -46,6 +54,9 @@ legacy)
   [ -n "$DROPIN" ] && [ ! -L "$DROPIN" ] || { echo "STOP: no docker.service drop-in with the legacy ExecStartPre"; exit 1; }
   OBS=""
   ! docker inspect countly-alloy >/dev/null 2>&1 || OBS=1
+  PROJECT=$(docker inspect countly-mongodb --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || true)
+  [ -n "$PROJECT" ] || { echo "STOP: no running countly-mongodb to read the compose project name from"; exit 1; }
+  echo "  compose project: $PROJECT"
   cp -a "$DROPIN" "/root/$(basename "$DROPIN").bak-$TS"
 
   echo "== $NEW -> $LEG"
@@ -59,13 +70,25 @@ legacy)
   systemctl daemon-reload
   COUNTLY_DEPLOY_DIR=$LEG "$LEG/scripts/check-data-mounts.sh" | tail -4 || { echo "STOP: guard dry run failed; fix before any Docker restart"; exit 1; }
 
-  echo "== recreate the legacy stack from $LEG (make up TIER=$TIER${OBS:+ OBS=1})"
-  ( cd "$LEG" && make up TIER="$TIER" ${OBS:+OBS=1} )
+  echo "== recreate the legacy stack from $LEG (COMPOSE_PROJECT_NAME=$PROJECT make up TIER=$TIER${OBS:+ OBS=1})"
+  ( cd "$LEG" && COMPOSE_PROJECT_NAME="$PROJECT" make up TIER="$TIER" ${OBS:+OBS=1} )
   echo "== bind mounts under /opt (all must be under $LEG)"
   docker ps -q | xargs docker inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}{{"\n"}}{{end}}{{end}}' \
     | grep '^/opt' | sed -E 's#^(/opt/countly/[^/]+).*#\1#' | sort | uniq -c
   docker compose ls
   curl -sk -o /dev/null -w "ping %{http_code}\n" --max-time 10 https://localhost/o/ping
+
+  echo "== MongoDB replica set member (the Komodo stack expects mongodb:27017)"
+  for _ in $(seq 1 30); do docker exec countly-mongodb mongosh --quiet --eval 'db.hello().isWritablePrimary' 2>/dev/null | grep -q true && break; sleep 2; done
+  RSHOST=$(docker exec countly-mongodb mongosh --quiet --eval 'rs.conf().members.map(m => m.host).join(",")' 2>/dev/null || true)
+  case "$RSHOST" in
+    mongodb:27017) echo "  $RSHOST" ;;
+    "") echo "STOP: could not read rs.conf(); fix before the Komodo Deploy"; exit 1 ;;
+    *,*) echo "STOP: more than one member ($RSHOST); not a single-node host"; exit 1 ;;
+    *) echo "  $RSHOST -> mongodb:27017"
+       docker exec countly-mongodb mongosh --quiet --eval 'const c = rs.conf(); c.members[0].host = "mongodb:27017"; rs.reconfig(c).ok' ;;
+  esac
+  echo "Later make commands in $LEG need COMPOSE_PROJECT_NAME=$PROJECT in front of them."
   ;;
 periphery)
   [ -x /usr/local/bin/periphery ] && [ -f /etc/komodo/periphery.config.toml ] || { echo "STOP: no fresh Periphery install"; exit 1; }
@@ -73,9 +96,28 @@ periphery)
   grep -q '/usr/local/bin/periphery --config-path /etc/komodo/periphery.config.toml' "$UNIT" || { echo "STOP: unexpected ExecStart"; exit 1; }
   [ ! -L "$UNIT" ] || { echo "STOP: $UNIT is a link"; exit 1; }
   [ ! -e "$KOM/periphery.config.toml" ] || { echo "STOP: $KOM/periphery.config.toml exists"; exit 1; }
-  # An empty key means the installer got none (`read -rs K` on the same pasted line as the command).
   v=$(grep -E '^onboarding_key' /etc/komodo/periphery.config.toml | cut -d= -f2- | tr -d ' "')
-  [ -n "$v" ] || { echo "STOP: onboarding_key is empty in /etc/komodo/periphery.config.toml"; exit 1; }
+  if [ -z "$v" ]; then
+    # Read the key here and write it with shell builtins only, so it never appears in a
+    # command line (sudo log, ps) or in shell history.
+    [ -t 0 ] || { echo "STOP: no onboarding key in the config and no terminal to ask for one"; exit 1; }
+    read -rsp "Paste the privileged onboarding key (nothing is shown), then Enter: " K; echo
+    K=${K//[[:space:]\"]/}
+    [ -n "$K" ] || { echo "STOP: empty key"; exit 1; }
+    CFG=/etc/komodo/periphery.config.toml
+    TMP=$(mktemp /etc/komodo/.cfg.XXXXXX)
+    found=""
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        onboarding_key*|"#"*onboarding_key*) [ -n "$found" ] || printf 'onboarding_key = "%s"\n' "$K"; found=1 ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done < "$CFG" > "$TMP"
+    [ -n "$found" ] || printf 'onboarding_key = "%s"\n' "$K" >> "$TMP"
+    unset K
+    chmod 600 "$TMP"; mv "$TMP" "$CFG"
+    echo "  key written to $CFG"
+  fi
   systemctl disable --now periphery
   mkdir -p "$KOM/bin"
   mv /etc/komodo/periphery.config.toml "$KOM/periphery.config.toml"
