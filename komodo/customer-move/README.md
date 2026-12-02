@@ -68,7 +68,7 @@ in step 3 (one to two minutes each).
 9. **Switch.**
    ```bash
    curl -fsS -X PUT localhost:8083/connectors/clickhouse-sink/pause
-   cd /opt/countly/legacy && sudo make down TIER=<TIER> OBS=1
+   cd /opt/countly/legacy && sudo COMPOSE_PROJECT_NAME=countly make down TIER=<TIER> OBS=1
    docker ps -a --filter label=com.docker.compose.project=countly   # must print nothing
    ```
    Komodo > Stacks > `<name>` > Deploy.

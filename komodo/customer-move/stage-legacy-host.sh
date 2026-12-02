@@ -17,6 +17,12 @@
 #       alloy. <TIER> is the tier the legacy stack runs; the Makefile passes tiers/<TIER>.env,
 #       which carries the memory limits and Node heaps (a bare `docker compose` does not, and
 #       every container falls back to compose defaults: the jobserver OOM-loops at 1.5 GiB).
+#       The legacy Makefile sets no project name, so Compose would name the project after the
+#       folder ("legacy") and clash with the running "countly" containers: the script keeps the
+#       running project name. Any later `make` in $LEG needs the same, e.g.
+#         cd /opt/countly/legacy && sudo COMPOSE_PROJECT_NAME=countly make down TIER=<TIER> OBS=1
+#       It also sets the MongoDB replica set member to mongodb:27017 when it is anything else
+#       (some hosts carry an old container ID there, which the Komodo stack cannot resolve).
 #
 #   (install Periphery: setup-periphery.py --root-directory=/opt/countly/komodo, privileged
 #    onboarding key; see README.md)
@@ -46,6 +52,9 @@ legacy)
   [ -n "$DROPIN" ] && [ ! -L "$DROPIN" ] || { echo "STOP: no docker.service drop-in with the legacy ExecStartPre"; exit 1; }
   OBS=""
   ! docker inspect countly-alloy >/dev/null 2>&1 || OBS=1
+  PROJECT=$(docker inspect countly-mongodb --format '{{index .Config.Labels "com.docker.compose.project"}}' 2>/dev/null || true)
+  [ -n "$PROJECT" ] || { echo "STOP: no running countly-mongodb to read the compose project name from"; exit 1; }
+  echo "  compose project: $PROJECT"
   cp -a "$DROPIN" "/root/$(basename "$DROPIN").bak-$TS"
 
   echo "== $NEW -> $LEG"
@@ -59,13 +68,25 @@ legacy)
   systemctl daemon-reload
   COUNTLY_DEPLOY_DIR=$LEG "$LEG/scripts/check-data-mounts.sh" | tail -4 || { echo "STOP: guard dry run failed; fix before any Docker restart"; exit 1; }
 
-  echo "== recreate the legacy stack from $LEG (make up TIER=$TIER${OBS:+ OBS=1})"
-  ( cd "$LEG" && make up TIER="$TIER" ${OBS:+OBS=1} )
+  echo "== recreate the legacy stack from $LEG (COMPOSE_PROJECT_NAME=$PROJECT make up TIER=$TIER${OBS:+ OBS=1})"
+  ( cd "$LEG" && COMPOSE_PROJECT_NAME="$PROJECT" make up TIER="$TIER" ${OBS:+OBS=1} )
   echo "== bind mounts under /opt (all must be under $LEG)"
   docker ps -q | xargs docker inspect --format '{{range .Mounts}}{{if eq .Type "bind"}}{{.Source}}{{"\n"}}{{end}}{{end}}' \
     | grep '^/opt' | sed -E 's#^(/opt/countly/[^/]+).*#\1#' | sort | uniq -c
   docker compose ls
   curl -sk -o /dev/null -w "ping %{http_code}\n" --max-time 10 https://localhost/o/ping
+
+  echo "== MongoDB replica set member (the Komodo stack expects mongodb:27017)"
+  for _ in $(seq 1 30); do docker exec countly-mongodb mongosh --quiet --eval 'db.hello().isWritablePrimary' 2>/dev/null | grep -q true && break; sleep 2; done
+  RSHOST=$(docker exec countly-mongodb mongosh --quiet --eval 'rs.conf().members.map(m => m.host).join(",")' 2>/dev/null || true)
+  case "$RSHOST" in
+    mongodb:27017) echo "  $RSHOST" ;;
+    "") echo "STOP: could not read rs.conf(); fix before the Komodo Deploy"; exit 1 ;;
+    *,*) echo "STOP: more than one member ($RSHOST); not a single-node host"; exit 1 ;;
+    *) echo "  $RSHOST -> mongodb:27017"
+       docker exec countly-mongodb mongosh --quiet --eval 'const c = rs.conf(); c.members[0].host = "mongodb:27017"; rs.reconfig(c).ok' ;;
+  esac
+  echo "Later make commands in $LEG need COMPOSE_PROJECT_NAME=$PROJECT in front of them."
   ;;
 periphery)
   [ -x /usr/local/bin/periphery ] && [ -f /etc/komodo/periphery.config.toml ] || { echo "STOP: no fresh Periphery install"; exit 1; }
