@@ -24,13 +24,15 @@
 #       It also sets the MongoDB replica set member to mongodb:27017 when it is anything else
 #       (some hosts carry an old container ID there, which the Komodo stack cannot resolve).
 #
-#   (install Periphery: setup-periphery.py --root-directory=/opt/countly/komodo, privileged
-#    onboarding key; see README.md)
+#   (install Periphery: setup-periphery.py --root-directory=/opt/countly/komodo, WITHOUT
+#    --onboarding-key; see README.md)
 #
 #   sudo bash stage-legacy-host.sh periphery
-#       Moves the binary and config the installer put in /usr/local/bin and /etc/komodo into
-#       /opt/countly/komodo; the systemd unit stays a regular file in /etc/systemd/system and
-#       its ExecStart points there. Clears the onboarding key from the config once connected.
+#       Asks for the privileged onboarding key (paste it, nothing is shown) and writes it into
+#       the config itself: a key on a sudo command line or in a sed lands in the sudo log in
+#       plain text. Then moves the binary and config the installer put in /usr/local/bin and
+#       /etc/komodo into /opt/countly/komodo; the systemd unit stays a regular file in
+#       /etc/systemd/system and its ExecStart points there. Clears the key once connected.
 #
 # Then: Komodo sync + Pull, and from /opt/countly/komodo/stacks/<name>/compose:
 #   COUNTLY_CUSTOMER_DIR=/opt/countly bash scripts/migrate-legacy.sh /opt/countly/legacy --tier <T>
@@ -94,9 +96,28 @@ periphery)
   grep -q '/usr/local/bin/periphery --config-path /etc/komodo/periphery.config.toml' "$UNIT" || { echo "STOP: unexpected ExecStart"; exit 1; }
   [ ! -L "$UNIT" ] || { echo "STOP: $UNIT is a link"; exit 1; }
   [ ! -e "$KOM/periphery.config.toml" ] || { echo "STOP: $KOM/periphery.config.toml exists"; exit 1; }
-  # An empty key means the installer got none (`read -rs K` on the same pasted line as the command).
   v=$(grep -E '^onboarding_key' /etc/komodo/periphery.config.toml | cut -d= -f2- | tr -d ' "')
-  [ -n "$v" ] || { echo "STOP: onboarding_key is empty in /etc/komodo/periphery.config.toml"; exit 1; }
+  if [ -z "$v" ]; then
+    # Read the key here and write it with shell builtins only, so it never appears in a
+    # command line (sudo log, ps) or in shell history.
+    [ -t 0 ] || { echo "STOP: no onboarding key in the config and no terminal to ask for one"; exit 1; }
+    read -rsp "Paste the privileged onboarding key (nothing is shown), then Enter: " K; echo
+    K=${K//[[:space:]\"]/}
+    [ -n "$K" ] || { echo "STOP: empty key"; exit 1; }
+    CFG=/etc/komodo/periphery.config.toml
+    TMP=$(mktemp /etc/komodo/.cfg.XXXXXX)
+    found=""
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        onboarding_key*|"#"*onboarding_key*) [ -n "$found" ] || printf 'onboarding_key = "%s"\n' "$K"; found=1 ;;
+        *) printf '%s\n' "$line" ;;
+      esac
+    done < "$CFG" > "$TMP"
+    [ -n "$found" ] || printf 'onboarding_key = "%s"\n' "$K" >> "$TMP"
+    unset K
+    chmod 600 "$TMP"; mv "$TMP" "$CFG"
+    echo "  key written to $CFG"
+  fi
   systemctl disable --now periphery
   mkdir -p "$KOM/bin"
   mv /etc/komodo/periphery.config.toml "$KOM/periphery.config.toml"

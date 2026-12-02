@@ -22,7 +22,7 @@ itself in `Countly/komodo`.
 |---|---|---|
 | `kernel-lts.sh` | on the host, first | Ubuntu HWE GCP kernel (6.17/7.x) -> LTS 6.8, clean reboot |
 | `stage-legacy-host.sh legacy <TIER>` | on the host | legacy tree -> `/opt/countly/legacy`, guard drop-in, `make up` from there |
-| `stage-legacy-host.sh periphery` | on the host, after the Periphery installer | binary/config/keys -> `/opt/countly/komodo`, clears the onboarding key |
+| `stage-legacy-host.sh periphery` | on the host, after the Periphery installer | asks for the onboarding key, binary/config/keys -> `/opt/countly/komodo`, clears the key |
 | `verify-move.sh <stack>` | on the host, after the first Deploy | read-only check of the end state: PASS/WARN/FAIL per item, exit code = number of FAILs |
 | `move-split-to-single.sh <stack>` | one-off, done 2026-11-04 | hosts already on Komodo with `/opt/countly-2601` + `/opt/komodo` -> single `/opt/countly` |
 
@@ -45,15 +45,14 @@ in step 3 (one to two minutes each).
 4. **Onboarding key.** Komodo > Settings > Onboarding keys: Privileged (the Server already exists
    from git), short expiry. One key may serve a batch of moves; disable it when the batch ends.
    Keep it out of chat, files and repos.
-5. **Periphery.** On the host, two separate steps so the key is read on its own line:
+5. **Periphery.** On the host, install without the key:
    ```bash
-   read -rs K && echo "length ${#K}"
+   curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v2.3.3/scripts/setup-periphery.py | sudo python3 - --version=v2.3.3 --root-directory=/opt/countly/komodo --core-address=https://komodo.count.ly --connect-as=<server name>
+   sudo bash stage-legacy-host.sh periphery
    ```
-   paste the key, Enter (length must be > 0), then:
-   ```bash
-   curl -fsSL https://raw.githubusercontent.com/moghtech/komodo/v2.3.3/scripts/setup-periphery.py | sudo python3 - --version=v2.3.3 --root-directory=/opt/countly/komodo --core-address=https://komodo.count.ly --connect-as=<server name> --onboarding-key="$K"; unset K
-   ```
-   then `sudo bash stage-legacy-host.sh periphery`. Re-running the installer later writes a new
+   The second command asks for the key (paste, nothing is shown, Enter) and writes it into the
+   config itself. Never put the key on a command line (`--onboarding-key=...`, `sed ...`): sudo
+   logs every command line in plain text. Re-running the installer later writes a new
    `/etc/komodo` config and `/usr/local/bin/periphery` even when the unit points elsewhere.
 6. **Pull.** Komodo > Stacks > `<name>` > Pull. A red cross at Compose Pull is expected
    (no customer `.env` yet).
