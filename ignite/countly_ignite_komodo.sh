@@ -525,8 +525,11 @@ s6_komodo() {
 set -euo pipefail
 k="\$(cat)"
 c=/opt/countly/komodo/periphery.config.toml
-sed -i '/^core_address/d; /^connect_as/d; /^onboarding_key/d' "\$c"
+sed -i '/^core_address/d; /^connect_as/d; /^onboarding_key/d; /^core_public_keys/d' "\$c"
 printf 'core_address = "%s"\nconnect_as = "%s"\nonboarding_key = "%s"\n' '${KOMODO_URL}' '${CUSTOMER_NAME}' "\$k" >> "\$c"
+# Explicit (not the built-in default) so Komodo's RotateCoreKeys can update keys/core.pub;
+# with the default, Periphery 2.3.x ignores the rotation and drops off on its next reconnect.
+printf 'core_public_keys = "file:/opt/countly/komodo/keys/core.pub"\n' >> "\$c"
 systemctl enable --now periphery
 EOF
   vm_scp "$f" /tmp/ignite-onboard.sh; rm -f "$f"
