@@ -558,7 +558,9 @@ printf 'core_address = "%s"\nconnect_as = "%s"\nonboarding_key = "%s"\n' '${KOMO
 # Explicit (not the built-in default) so Komodo's RotateCoreKeys can update keys/core.pub;
 # with the default, Periphery 2.3.x ignores the rotation and drops off on its next reconnect.
 printf 'core_public_keys = "file:/opt/countly/komodo/keys/core.pub"\n' >> "\$c"
-systemctl enable --now periphery
+systemctl enable periphery
+# restart, not --now: on a --continue Periphery is already running and must re-read the onboarding key.
+systemctl restart periphery
 EOF
   vm_scp "$f" /tmp/ignite-onboard.sh; rm -f "$f"
   printf '%s\n' "$key" | vm_ssh 'sudo bash /tmp/ignite-onboard.sh; rc=$?; sudo rm -f /tmp/ignite-onboard.sh; exit $rc'
