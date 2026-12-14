@@ -25,6 +25,10 @@ set -Eeuo pipefail
 
 # --- Constants (not secret) --------------------------------------------------
 KOMODO_URL=https://komodo.count.ly
+# Komodo Core accepts Periphery (tcp:443) only from the IPs in this rule (lockdown since 2026-12-09).
+# Step 6 adds the new server's IP. If the rule is gone (lockdown lifted), the step is skipped.
+KOMODO_FW_PROJECT=countly-tools
+KOMODO_FW_RULE=komodo-lockdown-allow-periphery
 SECRETS_PROJECT=countly-tools
 IMAGE_PROJECT=countly-01
 IMAGE_PREFIX=countly-docker-komodo-
@@ -139,6 +143,8 @@ print_undo() {
   echo "  Or remove what was created (newest first) and start again:"
   [ -n "${PR_URL:-}" ]           && echo "    - close ${PR_URL} and delete branch ignite/${CUSTOMER_NAME} (if not merged; if merged, revert it)"
   [ -n "${KOMODO_SERVER_ID:-}" ] && echo "    - Komodo: delete Server ${CUSTOMER_NAME} (a re-run needs it gone: onboarding keys cannot fix an existing Server)"
+  [ "${DONE:-0}" -ge 5 ] && [ -n "${CUSTOMER_IP:-}" ] \
+    && echo "    - firewall ${KOMODO_FW_RULE} (${KOMODO_FW_PROJECT}): remove ${CUSTOMER_IP}/32 from its source ranges, if step 6 added it"
   [ -n "${CF_RECORD_IDS:-}" ]    && echo "    - Cloudflare ${CF_ZONE_NAME}: delete A record(s) ${CUSTOMER_NAME}${LE_DOMAIN:+ and ${LE_DOMAIN}}"
   if [ "${DONE:-0}" -ge 2 ]; then
     echo "    - gcloud compute instances update ${MACHINE_NAME} --no-deletion-protection --project ${PROJECT} --zone ${ZONE}"
@@ -363,6 +369,8 @@ load_secrets
 komodo read GetVersion '{}' >/dev/null || die "Komodo API key refused by $KOMODO_URL"
 CF_ZONE_ID="$(cf GET "/zones?name=${CF_ZONE_NAME}" | jq -r '.result[0].id // empty')"
 [ -n "$CF_ZONE_ID" ] || die "Cloudflare token cannot see zone ${CF_ZONE_NAME}"
+gcloud compute firewall-rules list --project "$KOMODO_FW_PROJECT" --filter="name=${KOMODO_FW_RULE}" --format='value(name)' >/dev/null \
+  || die "cannot read firewall rules in ${KOMODO_FW_PROJECT} (step 6 adds the server IP to ${KOMODO_FW_RULE})"
 
 if [ "$MODE" = new ]; then
   if [ -n "$RELEASE_TAG" ]; then
@@ -510,9 +518,29 @@ s5_dns() {
   CF_RECORD_IDS="$ids"
 }
 
+# Adds ${CUSTOMER_IP}/32 to the Komodo Periphery allowlist, keeping every range already there.
+# Idempotent: a resumed run finds the IP present and changes nothing.
+komodo_allow_ip() {
+  local cur
+  if [ -z "$(gcloud compute firewall-rules list --project "$KOMODO_FW_PROJECT" --filter="name=${KOMODO_FW_RULE}" --format='value(name)')" ]; then
+    echo "        firewall ${KOMODO_FW_RULE} not found in ${KOMODO_FW_PROJECT}: no allowlist to update"
+    return 0
+  fi
+  cur="$(gcloud compute firewall-rules describe "$KOMODO_FW_RULE" --project "$KOMODO_FW_PROJECT" \
+    --format='value(sourceRanges.list(separator=","))')"
+  [ -n "$cur" ] || die "firewall ${KOMODO_FW_RULE} has no source ranges; refusing to rewrite it"
+  case ",${cur}," in
+    *",${CUSTOMER_IP}/32,"*) echo "        ${CUSTOMER_IP}/32 already in ${KOMODO_FW_RULE}"; return 0 ;;
+  esac
+  gcloud compute firewall-rules update "$KOMODO_FW_RULE" --project "$KOMODO_FW_PROJECT" \
+    --source-ranges "${cur},${CUSTOMER_IP}/32" --quiet
+  echo "        ${CUSTOMER_IP}/32 added to ${KOMODO_FW_RULE} (${KOMODO_FW_PROJECT})"
+}
+
 s6_komodo() {
   step 6 "Joining Komodo as Server '${CUSTOMER_NAME}'"
   local out key pub i state
+  komodo_allow_ip
   out="$(komodo write CreateOnboardingKey "$(jq -cn --arg n "ignite-${CUSTOMER_NAME}-$(date -u +%Y%m%dT%H%M%SZ)" \
     --argjson e $((($(date +%s) + 3600) * 1000)) '{name:$n, expires:$e, privileged:false, tags:["compose","prod-customer"]}')")" \
     || die "CreateOnboardingKey refused: $out"

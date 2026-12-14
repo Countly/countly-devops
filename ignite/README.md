@@ -64,7 +64,7 @@ can be read.
 | 3 | Wait for SSH |
 | 4 | Format and mount the data disks (`/mongodb-data`, `/clickhouse-data`, `/kafka-data`, or `/data`) |
 | 5 | Cloudflare A record `<customer>.count.ly` (and the LE domain, if it is under count.ly) |
-| 6 | Join Komodo as Server `<customer>` (one-time onboarding key, deleted right after) |
+| 6 | Add the server IP to firewall `komodo-lockdown-allow-periphery` (`countly-tools`; skipped if the rule is gone), then join Komodo as Server `<customer>` (one-time onboarding key, deleted right after) |
 | 7 | Open a PR in `Countly/countly-deployment` adding `customers-docker/<customer>.toml` |
 | 8 | **Wait for someone to merge that PR**, then sync this Server + Stack only |
 | 9 | Clone the release, seed `/opt/countly/.env`, write the certificate and Postmark mail settings |
@@ -151,8 +151,10 @@ In this order:
 5. Data disks (created with `auto-delete=no`, so they survive the VM):
    `gcloud compute disks delete <c>-countly-mongodb-disk <c>-countly-clickhouse-disk <c>-countly-kafka-disk --zone <zone> --project countly-01`
    (Production-Dev: `<c>-countly-data-disk`).
-6. `gcloud compute addresses delete <c>-ip --region <region> --project countly-01`
-7. On ansible-master: remove `/var/log/countly-ignite/<c>.state`.
+6. Firewall `komodo-lockdown-allow-periphery` in `countly-tools`: remove `<ip>/32` from its source
+   ranges (`gcloud compute firewall-rules update ... --source-ranges` takes the whole list: keep the rest).
+7. `gcloud compute addresses delete <c>-ip --region <region> --project countly-01`
+8. On ansible-master: remove `/var/log/countly-ignite/<c>.state`.
 
 ## Requirements
 
@@ -169,6 +171,8 @@ None are in the repository or on disk. The run reads them from Secret Manager in
 | `ignite-github-token` | Fine-grained PAT: contents + pull requests write on `countly-deployment` and `compose-release` |
 | `countly-wildcard-fullchain`, `countly-wildcard-privkey` | `*.count.ly` certificate |
 | `countly-postmark-smtp-token` | Postmark SMTP (user and password are both this token) |
+
+The same account needs `compute.firewalls.list`, `get` and `update` in `countly-tools` for step 6 (it has them; checked with testIamPermissions on 2026-12-14).
 
 New secrets in `countly-tools` must use `--replication-policy user-managed --locations
 europe-west1` (the org policy refuses global replication).
