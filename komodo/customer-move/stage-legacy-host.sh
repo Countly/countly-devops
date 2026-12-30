@@ -50,7 +50,10 @@ legacy)
   [ -f "$NEW/tiers/$TIER.env" ] || { echo "STOP: $NEW/tiers/$TIER.env does not exist"; exit 1; }
   [ ! -e "$LEG" ] || { echo "STOP: $LEG exists"; exit 1; }
   echo "  legacy .active-tier: $(cat "$NEW/.active-tier" 2>/dev/null || echo none); recreating with $TIER"
-  DROPIN=$(grep -l '^ExecStartPre=/opt/countly/scripts/check-data-mounts.sh' /etc/systemd/system/docker.service.d/*.conf 2>/dev/null | head -1 || true)
+  # Two guard forms exist: the plain `ExecStartPre=/opt/countly/scripts/check-data-mounts.sh` and the
+  # newer provision-docker-host.sh boot-guard `ExecStartPre=/bin/sh -c 'if [ -x "/opt/countly/scripts/..."'`
+  # (hosts upgraded to the flat 27 layout, e.g. kp, wire, roche-switzerland).
+  DROPIN=$(grep -l '^ExecStartPre=.*/opt/countly/scripts/check-data-mounts\.sh' /etc/systemd/system/docker.service.d/*.conf 2>/dev/null | head -1 || true)
   [ -n "$DROPIN" ] && [ ! -L "$DROPIN" ] || { echo "STOP: no docker.service drop-in with the legacy ExecStartPre"; exit 1; }
   OBS=""
   ! docker inspect countly-alloy >/dev/null 2>&1 || OBS=1
@@ -65,7 +68,7 @@ legacy)
 
   echo "== docker start guard -> $LEG (backup /root/$(basename "$DROPIN").bak-$TS)"
   sed -i -e "s#^Environment=COUNTLY_DEPLOY_DIR=/opt/countly\$#Environment=COUNTLY_DEPLOY_DIR=$LEG#" \
-         -e "s#^ExecStartPre=/opt/countly/scripts/check-data-mounts.sh\$#ExecStartPre=$LEG/scripts/check-data-mounts.sh#" "$DROPIN"
+         -e "/^ExecStartPre=/s#/opt/countly/scripts/check-data-mounts\.sh#$LEG/scripts/check-data-mounts.sh#g" "$DROPIN"
   grep -E 'COUNTLY_DEPLOY_DIR|ExecStartPre' "$DROPIN"
   systemctl daemon-reload
   COUNTLY_DEPLOY_DIR=$LEG "$LEG/scripts/check-data-mounts.sh" | tail -4 || { echo "STOP: guard dry run failed; fix before any Docker restart"; exit 1; }
